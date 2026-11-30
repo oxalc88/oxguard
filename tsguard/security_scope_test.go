@@ -248,6 +248,34 @@ func TestSecurityScopeSubprojectIgnoreFileReplacesTestDefaults(t *testing.T) {
 	}
 }
 
+// A Git root whose directory name ends in CR or LF must be found as is: trimming
+// those characters would miss the Git-root .semgrepignore and wrongly add the
+// test defaults.
+func TestSecurityScopeGitRootNameEndingInLineBreak(t *testing.T) {
+	requireGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file names cannot contain CR or LF")
+	}
+	for _, suffix := range []string{"\r", "\n", "\r\n"} {
+		top := filepath.Join(t.TempDir(), "repo"+suffix)
+		sub := filepath.Join(top, "packages", "app")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitInit(t, top)
+		if err := os.WriteFile(filepath.Join(top, ".semgrepignore"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		project, inGit := detectGitProject(sub)
+		if !inGit || project.top != top {
+			t.Fatalf("suffix %q: Git root = %q (in Git %v), want %q", suffix, project.top, inGit, top)
+		}
+		if excludes := excludesOf(scopeOf(t, sub, nil).args); contains(excludes, "tests/") {
+			t.Errorf("suffix %q: Git-root .semgrepignore ignored, test defaults added: %q", suffix, excludes)
+		}
+	}
+}
+
 // When the scan root is the Git root nothing changes: one file, one location,
 // and the root file is the project file.
 func TestSecurityScopeScanRootEqualToGitRoot(t *testing.T) {

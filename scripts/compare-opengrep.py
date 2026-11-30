@@ -61,7 +61,7 @@ ARTIFACTS = {"src/x.min.js": EVAL, "vendor/v.ts": EVAL, "build/b.ts": EVAL, "src
 EXCLUDE_TREE = {name: EVAL for name in ["a.ts", "x.ts", "src/a.ts", "src/x.ts", "lib/src/y.ts", "lib/a.ts", "x/f.ts", "src/x/f.ts", "a/b/c.ts", "src/a/b/c.ts",
                                         "lib/a/b/c.ts", "xx/f.ts", "src/xx/f.ts", "deep/er/x/g.ts", "x2/x/h.ts", "keep/s.snap.ts", "src/a/b/b.ts", "a/c/b.ts", "b/a.ts"]}
 
-# Scan root of a monorepo subproject whose only ignore file is its own: nested test paths must be restored.
+# Scan root of a monorepo subproject whose only ignore file is its own: nested test paths stay hidden by 2.1.0 (deferred; see below).
 NESTED = {name: EVAL for name in ["src/a.ts", "tests/t0.ts", "src/tests/t.ts", "src/tests/deep/tests/n.ts", "src/test/u.ts", "src/testsuite/s.ts", "lib/pkg/testsuite/s.ts",
                                   "lib/pkg/test/u.ts", "src/a_test.go", "src/tests/c_test.go", "lib/pkg/b_test.go", "root_test.go", "docs/d.ts", "src/contest/x.ts"]}
 NESTED[".semgrepignore"] = "docs/\n"
@@ -126,6 +126,9 @@ CASES = [
     *[case("approved.empty-exclusion." + name, "matrix", dict(EXCLUDE_TREE), exclude=[entry], expect="approved-rejection", label_check="approved-rejection",
           note=f"owner-approved hardening: `{entry}` in oxguard.toml excluded every file below the root entries under 1.23.0 (explicit root files stayed scanned); it is rejected with an actionable error")
       for name, entry in [("empty", ""), ("slash", "/"), ("double-slash", "//")]],
+    case("approved.exclude-wildcard-double-slash", "matrix", dict(EXCLUDE_TREE), exclude=["**//src"], expect="approved-reduction",
+         approved_paths=["src/a.ts", "src/x.ts", "src/x/f.ts", "src/a/b/c.ts", "src/xx/f.ts", "src/a/b/b.ts", "lib/src/y.ts"], must_skip=["src/a.ts", "lib/src/y.ts"],
+         note="owner-approved reduction: main sent `**//src` unchanged and 1.23.0 matched nothing (every src file scanned); repeated slashes now collapse everywhere, so it excludes src at any depth as written"),
     case("exclude.map.git-subproject-slash-src", "parity", dict(EXCLUDE_TREE), exclude=["/src", "/x"], git_subdir="packages/app",
          note="the same mapping below a Git root: no Git-relative translation"),
     case("exclude.map.root-file-not-excludable", "parity", dict(EXCLUDE_TREE), exclude=["/a.ts", "a.ts"], must_scan=["a.ts"],
@@ -218,7 +221,7 @@ CASES = [
     case("workaround.no-duplicate-reports", "matrix", {**NESTED, "src/tests/tests/inner.ts": EVAL, "src/tests/tests/inner_test.go": EVAL}, git_subdir="packages/app", workaround=True, rule="generic",
          expect="identical", must_scan=["src/tests/tests/inner.ts", "src/tests/tests/inner_test.go"], unique_findings=True,
          note="overlapping candidates are reported exactly once: Opengrep skips test directories nested in a target"),
-    # Adversarial names and hostile layouts for the explicit-target restoration (scan-root .semgrepignore only, Git subproject).
+    # Adversarial names and hostile layouts under the Git-root workaround (empty Git-root .semgrepignore), where Opengrep scans nested test paths natively.
     case("workaround.forged-path-newline", "matrix", {**NESTED, ".semgrepignore": "docs/\n/src/hidden_test.go\n", "src/decoy\nsrc/hidden_test.go": EVAL, "src/hidden_test.go": "export const ok = 1;\n"},
          git_subdir="packages/app", workaround=True, rule="generic", expect="identical", must_scan=["src/decoy\nsrc/hidden_test.go"], must_skip=["src/hidden_test.go"],
          note="a file named `src/decoy<LF>src/hidden_test.go` is one path: the ignored clean file it imitates stays excluded and the vulnerable file is scanned"),
@@ -243,16 +246,16 @@ CASES = [
                                                                 "src/-t/tests/f.ts": EVAL, "src/$(id)/tests/d.ts": EVAL, "src/`x`/tests/b.ts": EVAL, "src/!neg/tests/n.ts": EVAL, "src/#hash/tests/h2.ts": EVAL},
          git_subdir="packages/app", workaround=True, rule="generic", expect="identical",
          must_scan=["src/a b \"q\" 's'/tests/h.ts", "src/a*b[1]?/tests/j.ts", "src/{x,y}/tests/k.ts", "src/--x/tests/g.ts", "src/-t/tests/f.ts", "src/$(id)/tests/d.ts", "src/`x`/tests/b.ts", "src/!neg/tests/n.ts", "src/#hash/tests/h2.ts"],
-         note="quotes, spaces, glob and shell metacharacters and leading dashes are passed as ./-prefixed literal targets"),
+         note="quotes, spaces, glob and shell metacharacters and leading dashes in nested test paths are scanned under the Git-root workaround"),
     case("workaround.directory-named-test-go", "matrix", {"src/foo_test.go/a.ts": EVAL, "src/ok.ts": "export const ok = 1;\n", ".semgrepignore": ""}, git_subdir="packages/app", workaround=True, expect="identical",
-         must_scan=["src/foo_test.go/a.ts"], note="a directory named like the *_test.go built-in is hidden natively and is restored (empty subproject .semgrepignore)"),
+         must_scan=["src/foo_test.go/a.ts"], note="a directory named like the *_test.go built-in is scanned under the Git-root workaround (an empty Git-root .semgrepignore replaces the built-ins)"),
     case("workaround.directory-named-test-go-deep", "matrix", {**NESTED, "src/foo_test.go/inner_test.go/a.ts": EVAL, "src/foo_test.go/x_test.go": EVAL, "lib/b_test.go/tests/c.ts": EVAL},
          git_subdir="packages/app", workaround=True, rule="generic", expect="identical", unique_findings=True,
          must_scan=["src/foo_test.go/inner_test.go/a.ts", "src/foo_test.go/x_test.go", "lib/b_test.go/tests/c.ts"],
          note="directories matching *_test.go, nested inside each other and holding test files and test directories, are scanned once"),
     case("workaround.case-variants", "matrix", {**NESTED, "src/Tests/a.ts": EVAL, "src/TEST/b.ts": EVAL, "src/TestSuite/c.ts": EVAL, "src/a_TEST.go": EVAL, "src/b_test.GO": EVAL},
          git_subdir="packages/app", workaround=True, rule="generic", expect="identical", must_scan=["src/Tests/a.ts", "src/TEST/b.ts", "src/TestSuite/c.ts", "src/a_TEST.go", "src/b_test.GO"],
-         note="Opengrep's built-ins are case-sensitive: other spellings are never hidden and never restored"),
+         note="Opengrep's built-ins are case-sensitive: other spellings are never hidden"),
     case("workaround.symlinked-test-directory", "matrix", {**NESTED}, git_subdir="packages/app", workaround=True, rule="generic", expect="identical", outside_links=["src/tests/linked", "src/test2/tests"],
          must_skip=["src/tests/linked/o.ts", "src/test2/tests/o.ts"], note="a symlinked directory is never followed out of the scan root, and a symlink named tests is not a target"),
     case("workaround.ignore-depths", "matrix", {**NESTED, ".semgrepignore": "docs/\nig/\n/src/b/tests/private/\n", "src/a/tests/x.ts": EVAL, "src/gi/tests/g.ts": EVAL, "src/ig/b/tests/i.ts": EVAL,
@@ -267,7 +270,7 @@ CASES = [
          must_skip=["src/vendor/tests/v.ts", "src/a/node_modules/tests/n.ts", "src/b/dist/tests/d.ts", "src/c/tests/vendor/tests/w.ts", "src/d/x.min.js"],
          note="baseline entries (vendor, node_modules, dist, minified files) exclude test directories at any depth around or inside them"),
     case("workaround.long-path", "matrix", {**NESTED, "src/" + "/".join(["segment-with-a-long-name-%02d" % i for i in range(1, 12)]) + "/tests/deep.ts": EVAL}, git_subdir="packages/app", workaround=True, rule="generic",
-         expect="identical", must_scan=["src/" + "/".join(["segment-with-a-long-name-%02d" % i for i in range(1, 12)]) + "/tests/deep.ts"], note="a path of about 350 characters is restored"),
+         expect="identical", must_scan=["src/" + "/".join(["segment-with-a-long-name-%02d" % i for i in range(1, 12)]) + "/tests/deep.ts"], note="a nested test path of about 350 characters is scanned under the Git-root workaround"),
     case("nested-tests.outside-git", "matrix", {**NESTED}, rule="generic", expect="identical", must_scan=["src/tests/t.ts"],
          note="outside Git --project-root already replaces the defaults: no restoration needed"),
     # b. :include

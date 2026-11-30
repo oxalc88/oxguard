@@ -76,7 +76,9 @@ func detectGitProject(root string) (gitProject, bool) {
 	if err != nil {
 		return gitProject{}, false
 	}
-	top := strings.TrimRight(string(out), "\r\n")
+	// Strip only Git's single line terminator: a directory name may itself end
+	// in CR or LF, and trimming those would point at the wrong Git root.
+	top := strings.TrimSuffix(string(out), "\n")
 	if strings.TrimSpace(top) == "" {
 		return gitProject{}, false
 	}
