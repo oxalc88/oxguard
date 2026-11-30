@@ -266,9 +266,15 @@ func TestSecurityScopeGitRootNameEndingInLineBreak(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(top, ".semgrepignore"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		// Git reports the symlink-resolved path (macOS temp dirs live under the
+		// /var -> /private/var symlink).
+		want, err := filepath.EvalSymlinks(top)
+		if err != nil {
+			t.Fatal(err)
+		}
 		project, inGit := detectGitProject(sub)
-		if !inGit || project.top != top {
-			t.Fatalf("suffix %q: Git root = %q (in Git %v), want %q", suffix, project.top, inGit, top)
+		if !inGit || project.top != want {
+			t.Fatalf("suffix %q: Git root = %q (in Git %v), want %q", suffix, project.top, inGit, want)
 		}
 		if excludes := excludesOf(scopeOf(t, sub, nil).args); contains(excludes, "tests/") {
 			t.Errorf("suffix %q: Git-root .semgrepignore ignored, test defaults added: %q", suffix, excludes)
