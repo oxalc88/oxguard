@@ -42,11 +42,19 @@ var securityReplaceableDefaults = []string{
 	"test/", "tests/", "testsuite/", "*_test.go",
 }
 
-// hasSecurityIgnoreFile checks only for a regular project-root ignore file;
+// hasSecurityIgnoreFile checks only for a readable regular project-root ignore file;
 // Opengrep reads its contents natively. OxGuard never parses ignore files.
 func hasSecurityIgnoreFile(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, ".semgrepignore"))
-	return err == nil && info.Mode().IsRegular()
+	path := filepath.Join(dir, ".semgrepignore")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	return file.Close() == nil
 }
 
 // scopeConfigError marks a scope problem the user can fix in configuration.

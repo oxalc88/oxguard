@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/oxalc88/oxguard/contract"
 )
 
 func requireGit(t *testing.T) {
@@ -492,5 +494,70 @@ func TestSecurityScopeNoticeIsNeutralAndOncePerRun(t *testing.T) {
 				t.Fatalf("notice changed outcome: %s -> %s", before, after)
 			}
 		})
+	}
+}
+
+func TestSecurityScopeUnreadableIgnoreFileEmitsNotice(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix file permissions and a non-root user")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, ".semgrepignore")
+	if err := os.WriteFile(path, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o600)
+	scope, err := securityScopeArgs(root, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.notice == "" || !strings.Contains(scope.notice, path) {
+		t.Fatalf("unreadable ignore file suppressed notice: %+v", scope)
+	}
+}
+
+func TestSecurityScopeDiagnoseRetainsNoticeInFinalOutput(t *testing.T) {
+	scope, err := securityScopeArgs(t.TempDir(), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.notice == "" {
+		t.Fatal("missing scope notice")
+	}
+	result := newRunResult("diagnose")
+	result.PlanAnalyses(contract.Analysis{Name: "security", Gate: "security"}, contract.Analysis{Name: "security-again", Gate: "security"})
+	for i := range result.Analyses {
+		if code := result.CollectAnalysis(i, func(child *RunResult) int {
+			analysis := &Runner{outputMode: "json", result: child}
+			analysis.recordSecurityNotice(scope.notice)
+			child.RecordGate("security", true, true)
+			return 0
+		}); code != 0 {
+			t.Fatalf("collection exit = %d", code)
+		}
+	}
+	if err := result.Finish(0); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Notices) != 1 || result.Status != StatusPass || result.Assessment != Complete || len(result.Findings) != 0 || result.ExitCode != 0 {
+		t.Fatalf("notice lost, duplicated or changed outcome: %+v", result)
+	}
+	for _, mode := range []string{"human", "agent", "json"} {
+		var output bytes.Buffer
+		if err := reportResult(&output, mode, result); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(output.String(), "Opengrep still skips nested test paths") != 1 {
+			t.Fatalf("%s final output: %s", mode, output.String())
+		}
+		if mode == "json" {
+			var decoded RunResult
+			if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded.Notices, []string{scope.notice}) {
+				t.Fatalf("JSON notice: %v", decoded.Notices)
+			}
+		}
 	}
 }
