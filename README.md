@@ -133,8 +133,11 @@ Tune via `oxguard.toml` at the project root:
 
 ```toml
 fta-exclude-tests = false          # re-enable FTA on test files
+security-exclude-tests = false     # include conventional test paths in security scans
 fta-exclude = ["*.pbt.ts"]         # add project-specific patterns (e.g. property-based tests)
 ```
+
+Security scans exclude `test/`, `tests/`, `testsuite/` and `*_test.go` by default, even with a `.semgrepignore`; set `security-exclude-tests = false` to remove OxGuard's test exclusions. Opengrep still skips nested test paths when its project root (the Git root inside Git, otherwise the scan root) has no `.semgrepignore`; a non-blocking notice identifies where an empty file enables scanning them. Baseline and user exclusions still apply.
 
 **Coverage gate** — runner detection and threshold enforcement:
 

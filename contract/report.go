@@ -12,7 +12,7 @@ import (
 const FindingLimit = 10
 const LineBytes = 240
 
-// Agent output has at most 26 lines and 6 KiB, regardless of analyzer log size.
+// Agent output has at most 27 lines and 6 KiB, regardless of analyzer log size.
 // Every dynamic line is sanitized and bounded. JSON never applies this reduction.
 func Report(w io.Writer, mode string, result *RunResult) error {
 	if err := result.Validate(); err != nil {
@@ -24,6 +24,9 @@ func Report(w io.Writer, mode string, result *RunResult) error {
 		return enc.Encode(result)
 	}
 	if mode == "human" && result.Command == "diagnose" {
+		if len(result.Notices) > 0 {
+			fmt.Fprintln(w, "notice: "+Text(result.Notices[0]))
+		}
 		fmt.Fprintf(w, "%s: assessment %s\n", strings.ToUpper(result.Status.String()), result.Assessment)
 		for _, a := range result.Analyses {
 			fmt.Fprintf(w, "  %s: %s (%s)", Text(a.Name), a.Status, a.Normalization)
@@ -70,6 +73,9 @@ func Report(w io.Writer, mode string, result *RunResult) error {
 	}
 	fmt.Fprintln(&b, Text(coverage))
 	fmt.Fprintf(&b, "findings: %d\n", len(result.Findings))
+	if len(result.Notices) > 0 {
+		fmt.Fprintln(&b, "notice: "+Text(result.Notices[0]))
+	}
 	for i, f := range result.Findings {
 		if i == FindingLimit {
 			break

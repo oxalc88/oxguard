@@ -201,7 +201,7 @@ func dispatchResult(cmd string, cfg config, root string, result *RunResult) int 
 			result.Plan(cmd)
 		}
 	}
-	r := &Runner{outputMode: cfg.output, result: result, root: root, timeout: cfg.timeout, logFile: cfg.logFile, tailLines: cfg.tailLines, pkgManager: cfg.pkgManager, dirs: cfg.dirs, excludeDirs: cfg.excludeDirs, ftaExcludeTests: cfg.ftaExcludeTests, ftaExclude: cfg.ftaExclude, baseline: cfg.baseline}
+	r := &Runner{outputMode: cfg.output, result: result, root: root, timeout: cfg.timeout, logFile: cfg.logFile, tailLines: cfg.tailLines, pkgManager: cfg.pkgManager, dirs: cfg.dirs, excludeDirs: cfg.excludeDirs, securityExcludeTests: cfg.securityExcludeTests, ftaExcludeTests: cfg.ftaExcludeTests, ftaExclude: cfg.ftaExclude, baseline: cfg.baseline}
 
 	switch cmd {
 	case "check":
@@ -267,22 +267,23 @@ var heavyGates = map[string]bool{
 
 // config holds parsed flags.
 type config struct {
-	output          string
-	root            string
-	baseline        string
-	dirs            []string
-	excludeDirs     []string
-	timeout         int
-	ifTypeScript    bool
-	initFlag        bool
-	logFile         string
-	tailLines       int
-	allowPipe       bool
-	ftaScoreCap     int
-	assumeYes       bool
-	pkgManager      string
-	ftaExcludeTests bool     // exclude conventional test files from FTA (default true via buildConfig)
-	ftaExclude      []string // additional fta-exclude globs from oxguard.toml
+	output               string
+	root                 string
+	baseline             string
+	dirs                 []string
+	excludeDirs          []string
+	timeout              int
+	ifTypeScript         bool
+	initFlag             bool
+	logFile              string
+	tailLines            int
+	allowPipe            bool
+	ftaScoreCap          int
+	assumeYes            bool
+	pkgManager           string
+	securityExcludeTests bool
+	ftaExcludeTests      bool     // exclude conventional test files from FTA (default true via buildConfig)
+	ftaExclude           []string // additional fta-exclude globs from oxguard.toml
 }
 
 // parseFlags parses CLI arguments and returns only explicitly-set values.

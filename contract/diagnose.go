@@ -31,6 +31,16 @@ func (r *RunResult) CollectAnalysis(index int, run func(*RunResult) int) int {
 	code := run(child)
 	err := child.Finish(code)
 	r.Diagnostics = child.Diagnostics
+	seenNotices := make(map[string]bool, len(r.Notices))
+	for _, notice := range r.Notices {
+		seenNotices[notice] = true
+	}
+	for _, notice := range child.Notices {
+		if !seenNotices[notice] {
+			r.Notices = append(r.Notices, notice)
+			seenNotices[notice] = true
+		}
+	}
 	for _, d := range child.Diagnostics[base:] {
 		a.Diagnostics = append(a.Diagnostics, d.ID)
 	}

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/oxalc88/oxguard/contract"
 )
 
 func requireGit(t *testing.T) {
@@ -111,7 +116,7 @@ func TestOpengrepExcludePattern(t *testing.T) {
 
 func TestSecurityScopeOutsideGitPinsProjectAndAddsDefaults(t *testing.T) {
 	root := t.TempDir()
-	scope, err := securityScopeArgs(root, []string{"dist", "/src"})
+	scope, err := securityScopeArgs(root, []string{"dist", "/src"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,55 +137,11 @@ func TestSecurityScopeOutsideGitPinsProjectAndAddsDefaults(t *testing.T) {
 
 func scopeOf(t *testing.T, root string, excludes []string) securityScope {
 	t.Helper()
-	scope, err := securityScopeArgs(root, excludes)
+	scope, err := securityScopeArgs(root, excludes, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return scope
-}
-
-// A project-root .semgrepignore replaces only the test-path defaults, as in
-// 1.23.0, even when the file is empty. The baseline layer (dependencies,
-// vendored code, build output, minified bundles) and OxGuard exclusions always
-// apply and cannot be undone by the project file.
-func TestSecurityScopeProjectIgnoreFileReplacesOnlyTestDefaults(t *testing.T) {
-	for name, content := range map[string]string{"empty": "", "patterns": "scripts/\n"} {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, ".semgrepignore"), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got := excludesOf(scopeOf(t, root, []string{"dist"}).args)
-		want := append([]string{"**/dist"}, securityBaselineExcludes...)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s ignore file: excludes = %q, want exclusions plus baseline %q", name, got, want)
-		}
-		for _, replaced := range securityReplaceableDefaults {
-			if contains(got, replaced) {
-				t.Errorf("%s ignore file: %q must be project-replaceable", name, replaced)
-			}
-		}
-	}
-	// A directory or unreadable entry holds no patterns and does not replace defaults.
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".semgrepignore"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(excludesOf(scopeOf(t, root, nil).args), "tests/") {
-		t.Errorf("directory named .semgrepignore replaced defaults")
-	}
-}
-
-func TestSecurityScopeNestedIgnoreFileDoesNotReplaceDefaults(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "src", ".semgrepignore"), []byte("a.ts\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(excludesOf(scopeOf(t, root, nil).args), "tests/") {
-		t.Fatal("nested ignore file replaced the defaults")
-	}
 }
 
 func TestSecurityScopeInGitKeepsNativeProject(t *testing.T) {
@@ -204,53 +165,65 @@ func TestSecurityScopeInGitKeepsNativeProject(t *testing.T) {
 	}
 }
 
-// Monorepo subproject: a .semgrepignore at the scan root replaces the test
-// defaults, as in 1.23.0, and so does one at the Git root, as in 2.1.0. The
-// baseline layer applies in every case. Nested test directories of the
-// scan-root-only case are a documented limit (deferred), not restored here.
-func TestSecurityScopeSubprojectIgnoreFileReplacesTestDefaults(t *testing.T) {
-	requireGit(t)
-	cases := []struct {
-		name             string
-		gitRootFile, sub bool
-		wantTestDefaults bool
-	}{
-		{"no files: defaults apply", false, false, true},
-		{"scan-root file only", false, true, false},
-		{"git-root file only", true, false, false},
-		{"both files", true, true, false},
-	}
-	for _, c := range cases {
-		top := t.TempDir()
-		gitInit(t, top)
-		sub := filepath.Join(top, "packages", "app")
-		if err := os.MkdirAll(sub, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		for path, present := range map[string]bool{filepath.Join(top, ".semgrepignore"): c.gitRootFile, filepath.Join(sub, ".semgrepignore"): c.sub} {
-			if present {
-				if err := os.WriteFile(path, []byte("docs/\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
+// Config alone controls test arguments; only the engine project root controls the notice.
+func TestSecurityScopeTestConfigAndIgnoreLocations(t *testing.T) {
+	for _, inGit := range []bool{false, true} {
+		for _, location := range []string{"none", "scan", "git", "nested"} {
+			for _, excludeTests := range []bool{false, true} {
+				t.Run(fmt.Sprintf("git=%v/%s/exclude=%v", inGit, location, excludeTests), func(t *testing.T) {
+					top := t.TempDir()
+					root := top
+					if inGit {
+						gitInit(t, top)
+						root = filepath.Join(top, "app")
+					}
+					if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					dir := map[string]string{"scan": root, "git": top, "nested": filepath.Join(root, "src")}[location]
+					if dir != "" {
+						if err := os.WriteFile(filepath.Join(dir, ".semgrepignore"), nil, 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					scope, err := securityScopeArgs(root, []string{"dist"}, excludeTests)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := append([]string{"**/dist"}, securityBaselineExcludes...)
+					if excludeTests {
+						want = append(want, securityReplaceableDefaults...)
+					}
+					if !reflect.DeepEqual(excludesOf(scope.args), want) {
+						t.Fatalf("args = %q, want %q", excludesOf(scope.args), want)
+					}
+					projectFile := location == "git" || (!inGit && location == "scan")
+					wantNotice := !excludeTests && !projectFile
+					if (scope.notice != "") != wantNotice {
+						t.Fatalf("notice %q, want present %v", scope.notice, wantNotice)
+					}
+					noticeRoot := top
+					if inGit {
+						var err error
+						noticeRoot, err = filepath.EvalSymlinks(top)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if wantNotice && !strings.Contains(scope.notice, filepath.Join(noticeRoot, ".semgrepignore")) {
+						t.Fatalf("wrong notice root: %q", scope.notice)
+					}
+					if contains(scope.args, "--project-root") == inGit {
+						t.Fatalf("wrong project flags: %q", scope.args)
+					}
+				})
 			}
-		}
-		scope := scopeOf(t, sub, nil)
-		excludes := excludesOf(scope.args)
-		if got := contains(excludes, "tests/"); got != c.wantTestDefaults {
-			t.Errorf("%s: test defaults present = %v, want %v (%q)", c.name, got, c.wantTestDefaults, excludes)
-		}
-		if !contains(excludes, "vendor/") || !contains(excludes, "*.min.js") {
-			t.Errorf("%s: baseline layer missing: %q", c.name, excludes)
-		}
-		if contains(scope.args, "--project-root") {
-			t.Errorf("%s: subproject scans must keep the Git root for .gitignore: %q", c.name, scope.args)
 		}
 	}
 }
 
 // A Git root whose directory name ends in CR or LF must be found as is: trimming
-// those characters would miss the Git-root .semgrepignore and wrongly add the
-// test defaults.
+// those characters would miss the Git-root .semgrepignore and emit a false notice.
 func TestSecurityScopeGitRootNameEndingInLineBreak(t *testing.T) {
 	requireGit(t)
 	if runtime.GOOS == "windows" {
@@ -276,8 +249,8 @@ func TestSecurityScopeGitRootNameEndingInLineBreak(t *testing.T) {
 		if !inGit || project.top != want {
 			t.Fatalf("suffix %q: Git root = %q (in Git %v), want %q", suffix, project.top, inGit, want)
 		}
-		if excludes := excludesOf(scopeOf(t, sub, nil).args); contains(excludes, "tests/") {
-			t.Errorf("suffix %q: Git-root .semgrepignore ignored, test defaults added: %q", suffix, excludes)
+		if scope, _ := securityScopeArgs(sub, nil, false); scope.notice != "" {
+			t.Errorf("suffix %q: Git-root .semgrepignore ignored, false notice: %q", suffix, scope.notice)
 		}
 	}
 }
@@ -294,14 +267,14 @@ func TestSecurityScopeScanRootEqualToGitRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := scopeOf(t, top, nil)
-	if contains(excludesOf(scope.args), "tests/") || !contains(excludesOf(scope.args), "vendor/") {
-		t.Fatalf("root file must replace only the test defaults: %q", excludesOf(scope.args))
+	if !contains(excludesOf(scope.args), "tests/") || !contains(excludesOf(scope.args), "vendor/") {
+		t.Fatalf("root file must not replace test defaults or the baseline: %q", excludesOf(scope.args))
 	}
 }
 
 func TestSecurityScopeRejectsInvalidExclusions(t *testing.T) {
 	for _, entry := range []string{"", "/"} {
-		_, err := securityScopeArgs(t.TempDir(), []string{entry})
+		_, err := securityScopeArgs(t.TempDir(), []string{entry}, true)
 		var config *scopeConfigError
 		if !errors.As(err, &config) {
 			t.Fatalf("%q: want a configuration error, got %v", entry, err)
@@ -333,7 +306,7 @@ func TestSecurityScanArgsWriteNothingIntoProject(t *testing.T) {
 		}
 		defer os.Chmod(root, 0o755)
 	}
-	scan, err := securityScanArgs(root, defaultExcludes)
+	scan, err := securityScanArgs(root, defaultExcludes, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +325,7 @@ func TestSecurityScanArgsKeepRootTargetsAndNeverEnumerateDependencies(t *testing
 			t.Fatal(err)
 		}
 	}
-	scan, err := securityScanArgs(root, defaultExcludes)
+	scan, err := securityScanArgs(root, defaultExcludes, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,12 +349,12 @@ func TestSecurityScanArgsEmptySelectionIsExplicit(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "node_modules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := securityScanArgs(root, defaultExcludes)
+	scan, err := securityScanArgs(root, defaultExcludes, true)
 	if err != nil || !scan.empty || len(scan.args) != 0 {
 		t.Fatalf("scan = %+v, err = %v; want an explicit empty selection", scan, err)
 	}
 	// A project with no root entries at all keeps its configuration error.
-	if _, err := securityScanArgs(t.TempDir(), defaultExcludes); err == nil {
+	if _, err := securityScanArgs(t.TempDir(), defaultExcludes, true); err == nil {
 		t.Fatal("a root with no files must still be reported")
 	}
 }
@@ -418,7 +391,7 @@ func TestSecurityScopeComparisonHelper(t *testing.T) {
 		}
 		excludes = append(excludes, more...)
 	}
-	scan, err := securityScanArgs(root, excludes)
+	scan, err := securityScanArgs(root, excludes, os.Getenv("OXGUARD_COMPARE_INCLUDE_TESTS") != "1")
 	result := map[string]any{"args": scan.args, "empty": scan.empty,
 		"layers": map[string]any{"baseline": securityBaselineExcludes, "replaceable": securityReplaceableDefaults}}
 	if err != nil {
@@ -428,5 +401,163 @@ func TestSecurityScopeComparisonHelper(t *testing.T) {
 	data, _ := json.Marshal(result)
 	if err := os.WriteFile(os.Getenv("OXGUARD_COMPARE_ARGS"), data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSecurityExcludeTestsConfig(t *testing.T) {
+	for _, c := range []struct {
+		content string
+		want    bool
+	}{
+		{"", true}, {"security-exclude-tests = true", true}, {"security-exclude-tests = false", false},
+	} {
+		root := t.TempDir()
+		if c.content != "" {
+			if err := os.WriteFile(filepath.Join(root, "oxguard.toml"), []byte(c.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := buildConfig(config{output: "json"}, root)
+		if err != nil || cfg.securityExcludeTests != c.want {
+			t.Fatalf("%q: config=%+v, err=%v", c.content, cfg, err)
+		}
+	}
+	for _, mode := range []string{"agent", "json", "human"} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "oxguard.toml"), []byte(`security-exclude-tests = "false"`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := buildConfig(config{output: mode}, root)
+		if mode == "human" {
+			if err != nil || !cfg.securityExcludeTests {
+				t.Fatalf("human fallback: %+v, %v", cfg, err)
+			}
+		} else if err == nil {
+			t.Fatalf("%s accepted a non-boolean value", mode)
+		}
+	}
+}
+
+func TestSecurityScopeNoticeIsNeutralAndOncePerRun(t *testing.T) {
+	scope, err := securityScopeArgs(t.TempDir(), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"human", "agent", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			result := newRunResult("security")
+			result.RecordGate("security", true, true)
+			if err := result.Finish(0); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := json.Marshal(result)
+			r := &Runner{outputMode: mode, result: result}
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := os.Stdout
+			os.Stdout = write
+			defer func() { os.Stdout = old }()
+			r.recordSecurityNotice(scope.notice)
+			r.recordSecurityNotice(scope.notice)
+			os.Stdout = old
+			write.Close()
+			human, err := io.ReadAll(read)
+			read.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := result.Finish(0); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Notices) != 1 {
+				t.Fatalf("notices: %v", result.Notices)
+			}
+			var out bytes.Buffer
+			if mode == "human" {
+				out.Write(human)
+			} else {
+				if len(human) != 0 {
+					t.Fatalf("machine output leaked human text: %s", human)
+				}
+				if err := reportResult(&out, mode, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Count(out.String(), "Opengrep still skips nested test paths") != 1 {
+				t.Fatalf("notice output: %s", out.String())
+			}
+			result.Notices = nil
+			after, _ := json.Marshal(result)
+			if !bytes.Equal(before, after) {
+				t.Fatalf("notice changed outcome: %s -> %s", before, after)
+			}
+		})
+	}
+}
+
+func TestSecurityScopeUnreadableIgnoreFileEmitsNotice(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix file permissions and a non-root user")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, ".semgrepignore")
+	if err := os.WriteFile(path, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o600)
+	scope, err := securityScopeArgs(root, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.notice == "" || !strings.Contains(scope.notice, path) {
+		t.Fatalf("unreadable ignore file suppressed notice: %+v", scope)
+	}
+}
+
+func TestSecurityScopeDiagnoseRetainsNoticeInFinalOutput(t *testing.T) {
+	scope, err := securityScopeArgs(t.TempDir(), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.notice == "" {
+		t.Fatal("missing scope notice")
+	}
+	result := newRunResult("diagnose")
+	result.PlanAnalyses(contract.Analysis{Name: "security", Gate: "security"}, contract.Analysis{Name: "security-again", Gate: "security"})
+	for i := range result.Analyses {
+		if code := result.CollectAnalysis(i, func(child *RunResult) int {
+			analysis := &Runner{outputMode: "json", result: child}
+			analysis.recordSecurityNotice(scope.notice)
+			child.RecordGate("security", true, true)
+			return 0
+		}); code != 0 {
+			t.Fatalf("collection exit = %d", code)
+		}
+	}
+	if err := result.Finish(0); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Notices) != 1 || result.Status != StatusPass || result.Assessment != Complete || len(result.Findings) != 0 || result.ExitCode != 0 {
+		t.Fatalf("notice lost, duplicated or changed outcome: %+v", result)
+	}
+	for _, mode := range []string{"human", "agent", "json"} {
+		var output bytes.Buffer
+		if err := reportResult(&output, mode, result); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(output.String(), "Opengrep still skips nested test paths") != 1 {
+			t.Fatalf("%s final output: %s", mode, output.String())
+		}
+		if mode == "json" {
+			var decoded RunResult
+			if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded.Notices, []string{scope.notice}) {
+				t.Fatalf("JSON notice: %v", decoded.Notices)
+			}
+		}
 	}
 }

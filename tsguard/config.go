@@ -25,13 +25,14 @@ var defaultExcludes = []string{
 // CLI flags always take precedence over file config; file config takes precedence
 // over built-in defaults. The builder chooses human fallback or structured failure.
 type fileConfig struct {
-	Baseline        string   `toml:"baseline"`
-	Dirs            []string `toml:"dirs"`
-	Exclude         []string `toml:"exclude"`
-	FTAScoreCap     int      `toml:"fta-score-cap"`
-	Timeout         int      `toml:"timeout"`
-	FtaExcludeTests *bool    `toml:"fta-exclude-tests"` // nil = use default (true)
-	FtaExclude      []string `toml:"fta-exclude"`       // extra globs appended to defaults
+	Baseline             string   `toml:"baseline"`
+	Dirs                 []string `toml:"dirs"`
+	Exclude              []string `toml:"exclude"`
+	FTAScoreCap          int      `toml:"fta-score-cap"`
+	Timeout              int      `toml:"timeout"`
+	SecurityExcludeTests *bool    `toml:"security-exclude-tests"` // nil = use default (true)
+	FtaExcludeTests      *bool    `toml:"fta-exclude-tests"`      // nil = use default (true)
+	FtaExclude           []string `toml:"fta-exclude"`            // extra globs appended to defaults
 }
 
 // loadFileConfig reads oxguard.toml; buildConfig treats a missing file as defaults.
@@ -66,19 +67,20 @@ func buildConfig(cli config, root string) (config, error) {
 	}
 
 	cfg := config{
-		baseline:        cli.baseline,
-		output:          cli.output,
-		root:            cli.root,
-		timeout:         300,
-		ftaScoreCap:     60,
-		excludeDirs:     append([]string{}, defaultExcludes...),
-		ftaExcludeTests: true, // default: skip conventional test files from FTA scoring
-		ifTypeScript:    cli.ifTypeScript,
-		initFlag:        cli.initFlag,
-		logFile:         cli.logFile,
-		tailLines:       cli.tailLines,
-		allowPipe:       cli.allowPipe,
-		assumeYes:       cli.assumeYes,
+		baseline:             cli.baseline,
+		output:               cli.output,
+		root:                 cli.root,
+		timeout:              300,
+		ftaScoreCap:          60,
+		excludeDirs:          append([]string{}, defaultExcludes...),
+		securityExcludeTests: true,
+		ftaExcludeTests:      true, // default: skip conventional test files from FTA scoring
+		ifTypeScript:         cli.ifTypeScript,
+		initFlag:             cli.initFlag,
+		logFile:              cli.logFile,
+		tailLines:            cli.tailLines,
+		allowPipe:            cli.allowPipe,
+		assumeYes:            cli.assumeYes,
 	}
 
 	// File config: dirs replace default; scalars override default.
@@ -99,6 +101,9 @@ func buildConfig(cli config, root string) (config, error) {
 	}
 	if file.FtaExcludeTests != nil {
 		cfg.ftaExcludeTests = *file.FtaExcludeTests
+	}
+	if file.SecurityExcludeTests != nil {
+		cfg.securityExcludeTests = *file.SecurityExcludeTests
 	}
 	cfg.ftaExclude = append(cfg.ftaExclude, file.FtaExclude...)
 
