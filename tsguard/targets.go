@@ -346,10 +346,11 @@ func runOpengrep(r *Runner) int {
 		args = append(args, "--json")
 	}
 	// Exclusions, project/default ignore scope and root targets; see security_scope.go.
-	scan, err := securityScanArgs(r.root, r.excludeDirs)
+	scan, err := securityScanArgs(r.root, r.excludeDirs, r.securityExcludeTests)
 	if err != nil {
 		return r.executionFailure("security", "invalid_configuration", err.Error())
 	}
+	r.recordSecurityNotice(scan.notice)
 	if scan.empty {
 		return r.recordEmptySecurityScan()
 	}
@@ -446,4 +447,22 @@ func runDuplicates(r *Runner, dirs []string) int {
 	}
 	r.RunTool(spec, "jscpd", args...)
 	return 0 // always informational
+}
+
+// recordSecurityNotice keeps scope advice separate from findings and gate state.
+func (r *Runner) recordSecurityNotice(notice string) {
+	if notice == "" {
+		return
+	}
+	if r.result != nil {
+		for _, existing := range r.result.Notices {
+			if existing == notice {
+				return
+			}
+		}
+		r.result.Notices = append(r.result.Notices, notice)
+	}
+	if !r.machine() {
+		fmt.Println("  [NOTICE] " + agentText(notice))
+	}
 }

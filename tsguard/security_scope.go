@@ -36,24 +36,17 @@ var securityBaselineExcludes = []string{
 	"node_modules/", ".npm/", ".yarn/", ".venv/", "_opam/", "_build/", "_cargo/",
 }
 
-// securityReplaceableDefaults are the 1.23.0 conventional test paths. A project
-// .semgrepignore takes over these choices (some teams intentionally scan their
-// tests), so OxGuard supplies them only when no such file exists (see
-// securityScopeArgs for which directories count).
+// securityReplaceableDefaults are conventional test paths excluded when
+// security-exclude-tests is true (the default), independently of ignore files.
 var securityReplaceableDefaults = []string{
 	"test/", "tests/", "testsuite/", "*_test.go",
 }
 
-// securityIgnoreFile is the ignore file name Opengrep 2.1.0 reads natively.
-// OxGuard never parses it; it only checks whether a scan-root or project-root copy exists,
-// because that decides whether the test defaults apply.
-const securityIgnoreFile = ".semgrepignore"
-
-// hasSecurityIgnoreFile reports whether dir holds a readable .semgrepignore.
-// A directory or an unreadable entry holds no patterns and does not count.
+// hasSecurityIgnoreFile checks only for a regular project-root ignore file;
+// Opengrep reads its contents natively. OxGuard never parses ignore files.
 func hasSecurityIgnoreFile(dir string) bool {
-	_, err := os.ReadFile(filepath.Join(dir, securityIgnoreFile))
-	return err == nil
+	info, err := os.Stat(filepath.Join(dir, ".semgrepignore"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // scopeConfigError marks a scope problem the user can fix in configuration.
@@ -123,7 +116,8 @@ func opengrepExcludePattern(entry string) (string, error) {
 
 // securityScope is the read-only result of securityScopeArgs.
 type securityScope struct {
-	args []string
+	args   []string
+	notice string
 }
 
 // securityScopeArgs returns the Opengrep arguments that define the security
@@ -143,18 +137,10 @@ type securityScope struct {
 //   - OxGuard exclusions and securityBaselineExcludes are always passed.
 //     Command-line exclusions outrank every ignore file, so a project
 //     .semgrepignore can add exclusions but never bring these paths back.
-//   - securityReplaceableDefaults are passed only when no .semgrepignore
-//     exists at the scan root or at the project root (the Git root inside a Git
-//     work tree). A project file, even an empty one, replaces them. 1.23.0
-//     looked only at the scan root and Opengrep 2.1.0 only at the project
-//     root; the union keeps both setups working.
-//
-// Known limit (deferred to a follow-up, branch feat/opengrep-nested-test-restoration):
-// in a Git subproject whose only .semgrepignore is at the scan root, Opengrep
-// 2.1.0 still applies its own built-in test paths below each root entry, so
-// nested test directories such as src/tests and foo_test.go/ stay skipped (1.23.0
-// scanned them). Workaround: an empty .semgrepignore at the Git root.
-func securityScopeArgs(root string, excludes []string) (securityScope, error) {
+//   - securityReplaceableDefaults apply when security-exclude-tests is true.
+//     When false, Opengrep's own nested test defaults still apply unless its
+//     project root has a .semgrepignore; a neutral notice explains that limit.
+func securityScopeArgs(root string, excludes []string, excludeTests bool) (securityScope, error) {
 	var scope securityScope
 	projectRoot := root
 	if project, inGit := detectGitProject(root); inGit {
@@ -179,17 +165,21 @@ func securityScopeArgs(root string, excludes []string) (securityScope, error) {
 	for _, pattern := range securityBaselineExcludes {
 		add(pattern)
 	}
-	if !hasSecurityIgnoreFile(root) && !hasSecurityIgnoreFile(projectRoot) {
+	if excludeTests {
 		for _, pattern := range securityReplaceableDefaults {
 			add(pattern)
 		}
+	}
+	if !excludeTests && !hasSecurityIgnoreFile(projectRoot) {
+		scope.notice = fmt.Sprintf("Opengrep still skips nested test paths. To scan them, create an empty .semgrepignore: %s", filepath.Join(projectRoot, ".semgrepignore"))
 	}
 	return scope, nil
 }
 
 // securityScan is the complete Opengrep scope: flags followed by targets.
 type securityScan struct {
-	args []string
+	args   []string
+	notice string
 	// empty is set when every root entry was deliberately filtered (only minified
 	// root files): there is nothing to scan and Opengrep must not be started,
 	// because without targets it would scan the working directory.
@@ -198,8 +188,8 @@ type securityScan struct {
 
 // securityScanArgs combines scope flags and targets. The comparison helper
 // calls this production function.
-func securityScanArgs(root string, excludes []string) (securityScan, error) {
-	scope, err := securityScopeArgs(root, excludes)
+func securityScanArgs(root string, excludes []string, excludeTests bool) (securityScan, error) {
+	scope, err := securityScopeArgs(root, excludes, excludeTests)
 	if err != nil {
 		return securityScan{}, err
 	}
@@ -211,7 +201,7 @@ func securityScanArgs(root string, excludes []string) (securityScan, error) {
 		return securityScan{}, err
 	}
 	if len(targets) == 0 {
-		return securityScan{empty: true}, nil
+		return securityScan{empty: true, notice: scope.notice}, nil
 	}
-	return securityScan{args: append(append([]string{}, scope.args...), targets...)}, nil
+	return securityScan{notice: scope.notice, args: append(append([]string{}, scope.args...), targets...)}, nil
 }

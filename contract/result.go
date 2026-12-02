@@ -22,6 +22,7 @@ type RunResult struct {
 	Measurements  []Measurement `json:"measurements"`
 	Artifacts     []Artifact    `json:"artifacts"`
 	Diagnostics   []Diagnostic  `json:"diagnostics"`
+	Notices       []string      `json:"notices,omitempty"` // Informational; never affects outcome.
 	Analyses      []Analysis    `json:"analyses,omitempty"`
 }
 

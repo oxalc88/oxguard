@@ -79,10 +79,22 @@ def case(cid, group, files, expect="identical", note="", **options):
     if options.pop("workaround", False):
         # The documented workaround for the deferred nested-test limit: an empty .semgrepignore at the Git root.
         files = {**files, "../../.semgrepignore": ""}
+    # Existing ignore-syntax rows retain the pre-setting scope, so their measured
+    # classifications and exact paths remain comparable to the migration evidence.
+    options.setdefault("security_exclude_tests", not any(p in files for p in (".semgrepignore", "../../.semgrepignore")))
     return {"id": cid, "group": group, "files": files, "expect": expect, "note": note, **options}
 
 
 CASES = [
+    *[case("setting.default-" + name, "matrix", tree(files), git_subdir=subdir, git=name == "git-root-ignore",
+           security_exclude_tests=True, expect="approved-reduction",
+           approved_paths=["test/a.ts", "tests/a.ts", "src/tests/t.ts"],
+           must_skip=["test/a.ts", "tests/a.ts", "src/tests/t.ts"],
+           note="security-exclude-tests defaults to true independently of ignore files")
+      for name, files, subdir in [
+          ("scan-root-ignore", {".semgrepignore": "docs/\n"}, None),
+          ("git-root-ignore", {".semgrepignore": "docs/\n"}, None),
+          ("subproject-ignore", {".semgrepignore": "docs/\n"}, "packages/app")]],
     case("fixture.security.clean", "parity", {}, fixture="security.clean", timed=True),
     case("fixture.security.multiple", "parity", {}, fixture="security.multiple", timed=True),
     case("fixture.security.dependency_failure_still_sast", "parity", {}, fixture="security.dependency_failure_still_sast", timed=True),
@@ -483,7 +495,8 @@ if args.self_test:
 def candidate_args(helper, scan, spec, temporary):
     out = temporary / "args.json"
     env = {**os.environ, "OXGUARD_COMPARE_ROOT": str(scan), "OXGUARD_COMPARE_ARGS": str(out),
-           "OXGUARD_COMPARE_EXCLUDE": json.dumps(spec.get("exclude", []))}
+           "OXGUARD_COMPARE_EXCLUDE": json.dumps(spec.get("exclude", [])),
+           "OXGUARD_COMPARE_INCLUDE_TESTS": "0" if spec.get("security_exclude_tests", True) else "1"}
     started = time.perf_counter()
     subprocess.run([str(helper), "-test.run=^TestSecurityScopeComparisonHelper$"], check=True, capture_output=True, env=env)
     elapsed = (time.perf_counter() - started) * 1000

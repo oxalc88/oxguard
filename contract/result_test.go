@@ -27,11 +27,12 @@ func TestBothLanguagesUseSameShapeAndBounds(t *testing.T) {
 					t.Fatal("unstable ID")
 				}
 			}
+			a.Notices = []string{strings.Repeat("notice\n\x1b", 1000)}
 			var agent, jsonOut bytes.Buffer
 			if err := Report(&agent, "agent", a); err != nil {
 				t.Fatal(err)
 			}
-			if agent.Len() > 6144 || strings.Count(agent.String(), "\n") > 26 || !strings.Contains(agent.String(), "omitted: 990 (use --output json)") || strings.Contains(agent.String(), "\x1b") {
+			if agent.Len() > 6144 || strings.Count(agent.String(), "\n") > 27 || !strings.Contains(agent.String(), "omitted: 990 (use --output json)") || strings.Contains(agent.String(), "\x1b") {
 				t.Fatal("unbounded/unsafe summary")
 			}
 			Report(&jsonOut, "json", a)

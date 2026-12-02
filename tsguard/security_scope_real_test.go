@@ -5,15 +5,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 )
 
 // scanWithRealEngine runs the pinned engine with the production scope arguments for root
 // and returns the files it reports findings for (slash separated, sorted).
-func scanWithRealEngine(t *testing.T, engine, root string) []string {
+func scanWithRealEngine(t *testing.T, engine, root string, excludeTests bool) []string {
 	t.Helper()
-	scan, err := securityScanArgs(root, defaultExcludes)
+	scan, err := securityScanArgs(root, defaultExcludes, excludeTests)
 	if err != nil || scan.empty {
 		t.Fatalf("scope: %+v, %v", scan, err)
 	}
@@ -42,53 +43,57 @@ func scanWithRealEngine(t *testing.T, engine, root string) []string {
 	return files
 }
 
-// realScopeShim is an engine-backed check of the scan-root and Git-root .semgrepignore
-// shim and of the default layers, run on every platform that runs the real-engine smoke
-// (including Windows): a vulnerable file in docs/ and in tests/ plus a clean src/.
+// realScopeShim verifies the explicit test setting against the pinned engine.
 func realScopeShim(t *testing.T, engine string) {
-	requireGit(t)
-	build := func(scanRootIgnore, gitRootIgnore bool) string {
-		top := t.TempDir()
-		gitInit(t, top)
-		app := filepath.Join(top, "packages", "app")
-		write := func(path, content string) {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		write(filepath.Join(app, "src", "a.ts"), "export const ok = 1;\n")
-		write(filepath.Join(app, "docs", "d.ts"), "eval('x');\n")
-		write(filepath.Join(app, "tests", "t.ts"), "eval('x');\n")
-		write(filepath.Join(app, "vendor", "v.ts"), "eval('x');\n")
-		write(filepath.Join(app, "node_modules", ".cache", "oxguard", "rules", "rule.yaml"),
-			"rules:\n  - id: eval-use\n    languages: [typescript, javascript]\n    message: eval\n    severity: ERROR\n    pattern: eval($X)\n")
-		if scanRootIgnore {
-			write(filepath.Join(app, ".semgrepignore"), "docs/\n")
-		}
-		if gitRootIgnore {
-			write(filepath.Join(top, ".semgrepignore"), "docs/\n")
-		}
-		return app
-	}
-	cases := []struct {
-		name                       string
-		scanRootIgnore, gitRootIgn bool
-		want                       []string
+	for _, c := range []struct {
+		name                                    string
+		excludeTests, scanFile, gitFile, notice bool
+		want                                    []string
 	}{
-		// No file: the 1.23.0 default list applies (tests and vendor skipped), docs is scanned.
-		{"defaults without a project file", false, false, []string{"docs/d.ts"}},
-		// A scan-root file replaces the test defaults (tests/ scanned), docs/ is hidden by the file, the baseline (vendor) stays excluded.
-		{"scan-root file in a Git subproject", true, false, []string{"tests/t.ts"}},
-		// A Git-root file does the same for the subproject.
-		{"Git-root file", false, true, []string{"tests/t.ts"}},
+		{"default with project ignore", true, true, true, false, nil},
+		{"false with empty Git-root ignore", false, false, true, false, []string{"src/tests/t.ts", "tests/t.ts"}},
+		{"false with subproject ignore only", false, true, false, true, []string{"tests/t.ts"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			top := t.TempDir()
+			gitInit(t, top)
+			app := filepath.Join(top, "packages", "app")
+			write := func(path, content string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, file := range []string{"tests/t.ts", "src/tests/t.ts", "vendor/v.ts"} {
+				write(filepath.Join(app, file), "eval('x');\n")
+			}
+			write(filepath.Join(app, "src/a.ts"), "export const ok = 1;\n")
+			write(filepath.Join(app, "node_modules/.cache/oxguard/rules/rule.yaml"), "rules:\n  - id: eval-use\n    languages: [typescript, javascript]\n    message: eval\n    severity: ERROR\n    pattern: eval($X)\n")
+			if c.scanFile {
+				write(filepath.Join(app, ".semgrepignore"), "docs/\n")
+			}
+			if c.gitFile {
+				write(filepath.Join(top, ".semgrepignore"), "")
+			}
+			scan, err := securityScanArgs(app, defaultExcludes, c.excludeTests)
+			if err != nil || (scan.notice != "") != c.notice {
+				t.Fatalf("scope %+v: %v", scan, err)
+			}
+			got := scanWithRealEngine(t, engine, app, c.excludeTests)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("files = %v, want %v", got, c.want)
+			}
+		})
 	}
-	for _, c := range cases {
-		got := scanWithRealEngine(t, engine, build(c.scanRootIgnore, c.gitRootIgn))
-		if len(got) != len(c.want) || (len(got) > 0 && got[0] != c.want[0]) {
-			t.Errorf("%s: findings in %v, want %v", c.name, got, c.want)
-		}
+}
+
+func TestSecurityScopePinnedEngine(t *testing.T) {
+	engine := os.Getenv("OXGUARD_SCOPE_TEST_ENGINE")
+	if engine == "" {
+		t.Skip("set OXGUARD_SCOPE_TEST_ENGINE to the pinned engine")
 	}
+	realScopeShim(t, engine)
 }
